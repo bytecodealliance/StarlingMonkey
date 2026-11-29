@@ -27,7 +27,6 @@ jobs:
         build: [release, debug, weval, nightmonkey, release_intl, weval_intl]
         os: [ubuntu-latest]
     outputs:
-      SM_TAG_EXISTS: ${{ steps.check-sm-release.outputs.SM_TAG_EXISTS }}
       SM_TAG: ${{ steps.check-sm-release.outputs.SM_TAG }}
       SM_CACHE_KEY_debug: ${{ steps.check-sm-release.outputs.SM_CACHE_KEY_debug }}
       SM_CACHE_KEY_release: ${{ steps.check-sm-release.outputs.SM_CACHE_KEY_release }}
@@ -44,24 +43,14 @@ jobs:
       run: |
         SM_TAG="libspidermonkey_$(awk '/^set\(SM_TAG/ {gsub(/set\(SM_TAG |\)/, ""); print}' cmake/spidermonkey.cmake)"
         echo "SM_TAG=${SM_TAG}" >> "$GITHUB_OUTPUT"
-        if gh release view "${SM_TAG}" >/dev/null 2>&1; then
-          echo "Found existing SpiderMonkey release tag: ${SM_TAG}"
-          echo "SM_TAG_EXISTS=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "SM_TAG_EXISTS=false" >> "$GITHUB_OUTPUT"
-        fi
-        # A release can lack a variant added after it was published (e.g. release_intl),
-        # so check for this job's tarball itself.
-        SM_BUILD_TYPE="${{ (matrix.build == 'debug' || startsWith(matrix.build, 'release')) && matrix.build || format('release_{0}', matrix.build) }}"
-        SM_URL="https://github.com/bytecodealliance/starlingmonkey/releases/download/${SM_TAG}/spidermonkey-static-${SM_BUILD_TYPE}.tar.gz"
-        if curl -sfIL -o /dev/null "${SM_URL}"; then
+        SM_ASSET="spidermonkey-static-${{ (matrix.build == 'debug' || startsWith(matrix.build, 'release')) && matrix.build || format('release_{0}', matrix.build) }}.tar.gz"
+        if curl -sfIL -o /dev/null "https://github.com/bytecodealliance/starlingmonkey/releases/download/${SM_TAG}/${SM_ASSET}"; then
+          echo "Found existing SpiderMonkey tarball: ${SM_TAG}/${SM_ASSET}"
           echo "SM_ASSET_EXISTS=true" >> "$GITHUB_OUTPUT"
         else
           echo "SM_ASSET_EXISTS=false" >> "$GITHUB_OUTPUT"
           echo "SM_CACHE_KEY_${{ matrix.build }}=spidermonkey-cache-${{ matrix.build }}-${{ hashFiles('cmake/spidermonkey.cmake') }}" >> "$GITHUB_OUTPUT"
         fi
-      env:
-        GH_TOKEN: ${{ github.token }}
 
     - name: Cache SpiderMonkey tarball
       if: steps.check-sm-release.outputs.SM_ASSET_EXISTS == 'false'
@@ -149,13 +138,18 @@ jobs:
 
   release-spidermonkey:
     needs: test
-    if: needs.test.outputs.SM_TAG_EXISTS == 'false' && (github.event_name == 'push' && 
+    # Runs when any test job found its tarball missing (only then is its cache key set).
+    if: (needs.test.outputs.SM_CACHE_KEY_debug || needs.test.outputs.SM_CACHE_KEY_release
+          || needs.test.outputs.SM_CACHE_KEY_weval || needs.test.outputs.SM_CACHE_KEY_nightmonkey
+          || needs.test.outputs.SM_CACHE_KEY_release_intl || needs.test.outputs.SM_CACHE_KEY_weval_intl)
+          && (github.event_name == 'push' &&
           (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
     - name: Restore SpiderMonkey Debug Cache
+      if: needs.test.outputs.SM_CACHE_KEY_debug
       uses: actions/cache/restore@v4
       id: sm-cache-debug
       with:
@@ -164,6 +158,7 @@ jobs:
         key: ${{ needs.test.outputs.SM_CACHE_KEY_debug }}
         fail-on-cache-miss: true
     - name: Restore SpiderMonkey Release Cache
+      if: needs.test.outputs.SM_CACHE_KEY_release
       uses: actions/cache/restore@v4
       id: sm-cache-release
       with:
@@ -172,6 +167,7 @@ jobs:
         key: ${{ needs.test.outputs.SM_CACHE_KEY_release }}
         fail-on-cache-miss: true
     - name: Restore SpiderMonkey Weval Cache
+      if: needs.test.outputs.SM_CACHE_KEY_weval
       uses: actions/cache/restore@v4
       id: sm-cache-weval
       with:
@@ -180,6 +176,7 @@ jobs:
         key: ${{ needs.test.outputs.SM_CACHE_KEY_weval }}
         fail-on-cache-miss: true
     - name: Restore SpiderMonkey NightMonkey Cache
+      if: needs.test.outputs.SM_CACHE_KEY_nightmonkey
       uses: actions/cache/restore@v4
       id: sm-cache-nightmonkey
       with:
@@ -187,8 +184,8 @@ jobs:
           spidermonkey-dist-nightmonkey
         key: ${{ needs.test.outputs.SM_CACHE_KEY_nightmonkey }}
         fail-on-cache-miss: true
-
-    - name: Restore SpiderMonkey Intl Cache
+    - name: Restore SpiderMonkey Release Intl Cache
+      if: needs.test.outputs.SM_CACHE_KEY_release_intl
       uses: actions/cache/restore@v4
       id: sm-cache-release-intl
       with:
@@ -196,8 +193,8 @@ jobs:
           spidermonkey-dist-release_intl
         key: ${{ needs.test.outputs.SM_CACHE_KEY_release_intl }}
         fail-on-cache-miss: true
-
     - name: Restore SpiderMonkey Weval Intl Cache
+      if: needs.test.outputs.SM_CACHE_KEY_weval_intl
       uses: actions/cache/restore@v4
       id: sm-cache-weval-intl
       with:
@@ -209,12 +206,13 @@ jobs:
     - name: Create SpiderMonkey Tar Balls
       run: |
         mkdir -p release-artifacts
-        tar -a -cf release-artifacts/spidermonkey-static-debug.tar.gz spidermonkey-dist-debug/*
-        tar -a -cf release-artifacts/spidermonkey-static-release.tar.gz spidermonkey-dist-release/*
-        tar -a -cf release-artifacts/spidermonkey-static-release_weval.tar.gz spidermonkey-dist-weval/*
-        tar -a -cf release-artifacts/spidermonkey-static-release_nightmonkey.tar.gz spidermonkey-dist-nightmonkey/*
-        tar -a -cf release-artifacts/spidermonkey-static-release_intl.tar.gz spidermonkey-dist-release_intl/*
-        tar -a -cf release-artifacts/spidermonkey-static-release_weval_intl.tar.gz spidermonkey-dist-weval_intl/*
+        # Only the variants restored above, i.e. the missing ones.
+        [ -d spidermonkey-dist-debug ] && tar -a -cf release-artifacts/spidermonkey-static-debug.tar.gz spidermonkey-dist-debug/*
+        [ -d spidermonkey-dist-release ] && tar -a -cf release-artifacts/spidermonkey-static-release.tar.gz spidermonkey-dist-release/*
+        [ -d spidermonkey-dist-weval ] && tar -a -cf release-artifacts/spidermonkey-static-release_weval.tar.gz spidermonkey-dist-weval/*
+        [ -d spidermonkey-dist-nightmonkey ] && tar -a -cf release-artifacts/spidermonkey-static-release_nightmonkey.tar.gz spidermonkey-dist-nightmonkey/*
+        [ -d spidermonkey-dist-release_intl ] && tar -a -cf release-artifacts/spidermonkey-static-release_intl.tar.gz spidermonkey-dist-release_intl/*
+        [ -d spidermonkey-dist-weval_intl ] && tar -a -cf release-artifacts/spidermonkey-static-release_weval_intl.tar.gz spidermonkey-dist-weval_intl/*
         tree release-artifacts
 
     - name: Do the Release
