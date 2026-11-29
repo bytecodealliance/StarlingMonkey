@@ -237,10 +237,10 @@ endif()
 # staticlib (see build-crates.cmake) from Firefox's copies of the ICU4X crates. Source builds use
 # the Firefox tree; prebuilt artifacts ship the crates in an `intl` directory.
 if (ENABLE_INTL)
-    if (DEFINED SM_LIB_DIR)
-        set(ICU4X_CRATES_DIR ${SM_LIB_DIR}/intl)
-    else()
+    if (DEFINED SM_SOURCE_DIR)
         set(ICU4X_CRATES_DIR ${SM_SOURCE_DIR}/intl)
+    else()
+        set(ICU4X_CRATES_DIR ${SM_LIB_DIR}/intl)
     endif()
     if (NOT EXISTS ${ICU4X_CRATES_DIR}/icu_capi/Cargo.toml OR NOT EXISTS ${ICU4X_CRATES_DIR}/icu_segmenter_data/Cargo.toml)
         message(FATAL_ERROR "ICU4X crates (icu_capi, icu_segmenter_data) not found in ${ICU4X_CRATES_DIR}")
