@@ -333,9 +333,22 @@ bool Blob::text(JSContext *cx, HandleObject self, MutableHandleValue rval) {
 
   auto *src = Blob::blob(self);
 
-  const char* utf8_label = "UTF-8";
+  JS::RootedValue result(cx);
+
+  // Short-circuit the empty-blob case. `src->begin()` can be a null pointer
+  // when the blob is empty, and passing `(null, 0)` to the decoder violates
+  // Rust's `slice::from_raw_parts` precondition (non-null required even for a
+  // zero-length slice). UTF-8 decoding an empty byte sequence yields "".
+  if (src->empty()) {
+    result.setString(JS_GetEmptyString(cx));
+    JS::ResolvePromise(cx, promise, result);
+    return true;
+  }
+
+  constexpr std::string_view utf8_label = "UTF-8";
   const auto *encoding =
-      jsencoding::encoding_for_label_no_replacement(reinterpret_cast<const uint8_t *>(utf8_label), 5);
+      jsencoding::encoding_for_label_no_replacement(
+          reinterpret_cast<const uint8_t *>(utf8_label.data()), utf8_label.size());
 
   auto deleter = [&](jsencoding::Decoder *dec) { jsencoding::decoder_free(dec); };
   std::unique_ptr<jsencoding::Decoder, decltype(deleter)> decoder(
@@ -346,6 +359,13 @@ bool Blob::text(JSContext *cx, HandleObject self, MutableHandleValue rval) {
   auto src_len = src->length();
   auto dst_len = jsencoding::decoder_max_utf16_buffer_length(decoder.get(), src_len);
 
+  // Refuse a size whose byte allocation (`(dst_len + 1) * sizeof(char16_t)`)
+  // would overflow, rather than wrapping to a tiny allocation and overrunning
+  // the buffer during decode.
+  if (dst_len >= SIZE_MAX / sizeof(char16_t)) {
+    JS_ReportOutOfMemory(cx);
+    return false;
+  }
   JS::UniqueTwoByteChars dst(static_cast<char16_t *>(js_pod_malloc<char16_t>(dst_len + 1)));
   if (!dst) {
     JS_ReportOutOfMemory(cx);
@@ -355,15 +375,21 @@ bool Blob::text(JSContext *cx, HandleObject self, MutableHandleValue rval) {
   bool had_replacements = false;
   auto *dst_data = reinterpret_cast<uint16_t *>(dst.get());
 
-  jsencoding::decoder_decode_to_utf16(decoder.get(), src->begin(), &src_len, dst_data, &dst_len,
-                                      true, &had_replacements);
+  auto decode_result = jsencoding::decoder_decode_to_utf16(
+      decoder.get(), src->begin(), &src_len, dst_data, &dst_len, true, &had_replacements);
+  // A full decode with a max-sized output buffer must consume the entire
+  // input. Anything else (OUTPUT_FULL, or any other non-INPUT_EMPTY status)
+  // means dst_len / dst contents are not trustworthy — refuse the body.
+  if (decode_result != jsencoding::INPUT_EMPTY) {
+    JS_ReportErrorUTF8(cx, "Failed to decode blob as UTF-8");
+    return RejectPromiseWithPendingError(cx, promise);
+  }
 
   JS::RootedString str(cx, JS_NewUCString(cx, std::move(dst), dst_len));
   if (!str) {
     return RejectPromiseWithPendingError(cx, promise);
   }
 
-  JS::RootedValue result(cx);
   result.setString(str);
   JS::ResolvePromise(cx, promise, result);
 
