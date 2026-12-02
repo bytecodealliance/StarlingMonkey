@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.3](https://github.com/bytecodealliance/StarlingMonkey/compare/starlingmonkey-v0.5.2...starlingmonkey-v0.5.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **blob:** harden Blob.text() against null bodies and overflow ([#374](https://github.com/bytecodealliance/StarlingMonkey/issues/374)) ([53b04a1](https://github.com/bytecodealliance/StarlingMonkey/commit/53b04a125e4190a2445cfe531af3c4a202d44f97))
+
 ## [0.5.2](https://github.com/bytecodealliance/StarlingMonkey/compare/starlingmonkey-v0.5.1...starlingmonkey-v0.5.2) (2026-11-23)
 
 
